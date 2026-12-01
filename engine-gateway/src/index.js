@@ -227,6 +227,58 @@ const MCP_INITIALIZE = JSON.stringify({
   }
 });
 
+/// Asks one device's MCP server to run one tool, and hands back its result.
+///
+/// Everything about the hop is the same for a picture and for a tap: the origin
+/// host, the Access service token, the protocol version and the one path the
+/// device answers at. A failure is an `error` response the caller returns
+/// unchanged, because "the phone is not there" must read the same on every verb.
+async function askDeviceTool(env, id, name, args) {
+  let device;
+  try {
+    device = await deviceRow(env, id);
+  } catch {
+    return { error: error(503, "The device list is unavailable") };
+  }
+  if (!device) return { error: error(404, `no device named ${id}`) };
+  if (!device.origin_host) return { error: error(502, `device ${device.id} has no origin`) };
+  if (!device.mcp_name) return { error: error(502, `device ${device.id} has no MCP name`) };
+  const target = new URL(`https://${device.origin_host}/${device.mcp_name}`);
+  const headers = new Headers();
+  headers.set("content-type", "application/json");
+  headers.set("accept", "application/json, text/event-stream");
+  headers.set("mcp-protocol-version", MCP_PROTOCOL_VERSION);
+  for (const [header, value] of Object.entries(tokenHeaders(env))) headers.set(header, value);
+  let answer;
+  try {
+    answer = await fetch(target.toString(), {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name, arguments: args }
+      })
+    });
+  } catch {
+    return { error: error(502, `device ${device.id} did not answer`) };
+  }
+  const text = await answer.text();
+  if (!answer.ok) return { error: error(502, `device ${device.id} answered ${answer.status}`) };
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return { error: error(502, "the device's answer was not JSON-RPC") };
+  }
+  if (parsed && parsed.error) {
+    return { error: error(502, `the device refused ${name}: ${parsed.error.message || "no reason"}`) };
+  }
+  if (!parsed || !parsed.result) return { error: error(502, `the device gave no result for ${name}`) };
+  return { result: parsed.result };
+}
+
 /// One row, with its lease evaluated, or null when the registry has no such id.
 async function registryRow(env, id) {
   const row = await env.DB.prepare(
@@ -591,6 +643,90 @@ export default {
         // that cannot be written must not turn a live phone into a dead one.
       }
       return json(200, { id: device.id, online: true });
+    }
+
+    // A device's screen, as the picture its own MCP server draws. The app draws
+    // it like any other picture; what it must not do is hold a credential for
+    // somebody's phone, so the handshake happens here and the answer leaves as
+    // PNG bytes.
+    if (segments.length === 4 && first === "api" && segments[1] === "devices" && segments[3] === "screen") {
+      if (request.method !== "GET") return error(405, "A device's screen is a read");
+      const asked = await askDeviceTool(env, segments[2], "screenshot", {});
+      if (asked.error) return asked.error;
+      const picture = (asked.result.content || []).find((part) => part.type === "image");
+      if (!picture || !picture.data) {
+        return error(502, "the device did not return a picture");
+      }
+      let bytes;
+      try {
+        bytes = Uint8Array.from(atob(picture.data), (c) => c.charCodeAt(0));
+      } catch {
+        return error(502, "the device's picture was not readable");
+      }
+      return new Response(bytes, {
+        status: 200,
+        headers: {
+          "content-type": picture.mimeType || "image/png",
+          "cache-control": "no-store"
+        }
+      });
+    }
+
+    // A device's screen as a live stream.
+    //
+    // A screenshot per request costs a round trip per frame — measured at
+    // 1.2-1.7 s for one PNG, so the pane showed still pictures. The phone itself
+    // serves `multipart/x-mixed-replace` at <name>/stream, one frame every
+    // ~200 ms; this route pays the handshake once and passes the bytes through
+    // unbuffered, so a reader paints each frame as it lands.
+    if (segments.length === 4 && first === "api" && segments[1] === "devices" && segments[3] === "stream") {
+      if (request.method !== "GET") return error(405, "A device's stream is a read");
+      let device;
+      try {
+        device = await deviceRow(env, segments[2]);
+      } catch {
+        return error(503, "The device list is unavailable");
+      }
+      if (!device) return error(404, `no device named ${segments[2]}`);
+      if (!device.origin_host) return error(502, `device ${device.id} has no origin`);
+      if (!device.mcp_name) return error(502, `device ${device.id} has no MCP name`);
+      const target = new URL(`https://${device.origin_host}/${device.mcp_name}/stream`);
+      const headers = new Headers();
+      headers.set("accept", "multipart/x-mixed-replace");
+      for (const [header, value] of Object.entries(tokenHeaders(env))) headers.set(header, value);
+      let upstream;
+      try {
+        upstream = await fetch(target.toString(), { headers });
+      } catch {
+        return error(502, `device ${device.id} did not answer`);
+      }
+      if (!upstream.ok || !upstream.body) return error(502, "the device is not streaming its screen");
+      return new Response(upstream.body, {
+        status: 200,
+        headers: {
+          "content-type": upstream.headers.get("content-type") || "multipart/x-mixed-replace; boundary=frame",
+          "cache-control": "no-store"
+        }
+      });
+    }
+
+    // One verb on a device, in the MCP server's own language: `{name, arguments}`
+    // in, the tool's result out. The app's screen pane speaks this for a tap and
+    // a swipe, and nothing else does.
+    if (segments.length === 4 && first === "api" && segments[1] === "devices" && segments[3] === "tool") {
+      if (request.method !== "POST") return error(405, "A device's tool is a write");
+      let body;
+      try {
+        body = await request.json();
+      } catch {
+        return error(400, "the tool call was not JSON");
+      }
+      const name = String(body && body.name ? body.name : "");
+      if (!/^[a-z_]{3,32}$/.test(name)) return error(400, "the tool call needs a name");
+      const args = body && typeof body.arguments === "object" && body.arguments ? body.arguments : {};
+      const asked = await askDeviceTool(env, segments[2], name, args);
+      if (asked.error) return asked.error;
+      return json(200, { result: asked.result });
     }
 
     // A bearer is a claim, not a credential until the auth Worker vouches for

@@ -824,6 +824,112 @@ test("a device with no MCP name is not guessed at", async () => {
   assert.equal(calls.length, 0, "an unknown address is said out loud, not dialled");
 });
 
+test("a device's screen leaves as pixels, not as a credential", async () => {
+  const db = data({ deviceList: devices });
+  const png = Buffer.from("89504e470d0a1a0a", "hex").toString("base64");
+  const { response, calls } = await run(
+    new Request("https://engine.aixodia.dpdns.org/api/devices/droidime-neo-3t/screen"),
+    {
+      db,
+      answer: () =>
+        new Response(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            result: { resultType: "complete", content: [{ type: "image", data: png, mimeType: "image/png" }] }
+          }),
+          { status: 200 }
+        )
+    }
+  );
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("content-type"), "image/png");
+  assert.deepEqual(new Uint8Array(await response.arrayBuffer()), new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+  assert.equal(calls[0].url.href, "https://neo-3t.aixodia.dpdns.org/neo-3t");
+  const asked = JSON.parse(calls[0].init.body);
+  assert.equal(asked.method, "tools/call");
+  assert.equal(asked.params.name, "screenshot");
+});
+
+test("a device's screen can be watched: the stream is passed through, not collected", async () => {
+  const db = data({ deviceList: devices });
+  const frames = "\r\n--frame\r\nContent-Type: image/jpeg\r\nContent-Length: 4\r\n\r\nJFIF\r\n--frame\r\n";
+  const { response, calls } = await run(
+    new Request("https://engine.aixodia.dpdns.org/api/devices/droidime-neo-3t/stream"),
+    {
+      db,
+      answer: () =>
+        new Response(frames, {
+          status: 200,
+          headers: { "content-type": "multipart/x-mixed-replace; boundary=frame" }
+        })
+    }
+  );
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("content-type"), "multipart/x-mixed-replace; boundary=frame");
+  assert.equal(response.headers.get("cache-control"), "no-store");
+  assert.equal(await response.text(), frames, "the frames leave as they arrived");
+  assert.equal(calls[0].url.href, "https://neo-3t.aixodia.dpdns.org/neo-3t/stream");
+});
+
+test("a stream is a read, and a device that is not streaming says so", async () => {
+  const db = data({ deviceList: devices });
+  const posted = await run(
+    new Request("https://engine.aixodia.dpdns.org/api/devices/droidime-neo-3t/stream", { method: "POST" }),
+    { db }
+  );
+  assert.equal(posted.response.status, 405);
+
+  const silent = await run(
+    new Request("https://engine.aixodia.dpdns.org/api/devices/droidime-neo-3t/stream"),
+    { db, answer: () => new Response("", { status: 404 }) }
+  );
+  assert.equal(silent.response.status, 502);
+});
+
+test("a tap is one tool call, and its refusal is said out loud", async () => {
+  const db = data({ deviceList: devices });
+  const ok = await run(
+    new Request("https://engine.aixodia.dpdns.org/api/devices/droidime-neo-3t/tool", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name: "tap", arguments: { x: 10, y: 20 } })
+    }),
+    {
+      db,
+      answer: () =>
+        new Response(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            result: { resultType: "complete", content: [{ type: "text", text: "tapped" }] }
+          }),
+          { status: 200 }
+        )
+    }
+  );
+  assert.equal(ok.response.status, 200);
+  const asked = JSON.parse(ok.calls[0].init.body);
+  assert.deepEqual(asked.params, { name: "tap", arguments: { x: 10, y: 20 } });
+
+  const refused = await run(
+    new Request("https://engine.aixodia.dpdns.org/api/devices/droidime-neo-3t/tool", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name: "tap", arguments: { x: 10, y: 20 } })
+    }),
+    {
+      db,
+      answer: () =>
+        new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, error: { code: -32602, message: "bad point" } }), {
+          status: 200
+        })
+    }
+  );
+  assert.equal(refused.response.status, 502);
+  assert.match((await refused.response.json()).error, /bad point/);
+});
+
 test("an unknown device is a 404, and a silent one is a 502", async () => {
   const db = data({ deviceList: devices });
   const unknown = await run(
