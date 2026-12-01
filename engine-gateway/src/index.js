@@ -679,7 +679,10 @@ export default {
     // serves `multipart/x-mixed-replace` at <name>/stream, one frame every
     // ~200 ms; this route pays the handshake once and passes the bytes through
     // unbuffered, so a reader paints each frame as it lands.
-    if (segments.length === 4 && first === "api" && segments[1] === "devices" && segments[3] === "stream") {
+    // Two streams, one shape: `stream` is JPEG pictures for a pane that paints
+    // them, `stream.h264` is the phone's own video for one that decodes it.
+    const STREAMS = new Set(["stream", "stream.h264"]);
+    if (segments.length === 4 && first === "api" && segments[1] === "devices" && STREAMS.has(segments[3])) {
       if (request.method !== "GET") return error(405, "A device's stream is a read");
       let device;
       try {
@@ -690,9 +693,9 @@ export default {
       if (!device) return error(404, `no device named ${segments[2]}`);
       if (!device.origin_host) return error(502, `device ${device.id} has no origin`);
       if (!device.mcp_name) return error(502, `device ${device.id} has no MCP name`);
-      const target = new URL(`https://${device.origin_host}/${device.mcp_name}/stream`);
+      const target = new URL(`https://${device.origin_host}/${device.mcp_name}/${segments[3]}`);
       const headers = new Headers();
-      headers.set("accept", "multipart/x-mixed-replace");
+      headers.set("accept", segments[3] === "stream" ? "multipart/x-mixed-replace" : "application/x-droidime-h264");
       for (const [header, value] of Object.entries(tokenHeaders(env))) headers.set(header, value);
       let upstream;
       try {
@@ -704,7 +707,7 @@ export default {
       return new Response(upstream.body, {
         status: 200,
         headers: {
-          "content-type": upstream.headers.get("content-type") || "multipart/x-mixed-replace; boundary=frame",
+          "content-type": upstream.headers.get("content-type") || "application/octet-stream",
           "cache-control": "no-store"
         }
       });

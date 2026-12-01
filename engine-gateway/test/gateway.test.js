@@ -872,6 +872,33 @@ test("a device's screen can be watched: the stream is passed through, not collec
   assert.equal(calls[0].url.href, "https://neo-3t.aixodia.dpdns.org/neo-3t/stream");
 });
 
+test("a device's video is the same route, carrying the phone's own stream", async () => {
+  const db = data({ deviceList: devices });
+  const packet = "\u0000\u0000\u0000\u0002meta";
+  const asked = [];
+  const { response, calls } = await run(
+    new Request("https://engine.aixodia.dpdns.org/api/devices/droidime-neo-3t/stream.h264"),
+    {
+      db,
+      answer: (url, init) => {
+        asked.push([url.href, new Headers(init.headers).get("accept")]);
+        return new Response(packet, {
+          status: 200,
+          headers: { "content-type": "application/x-droidime-h264" }
+        });
+      }
+    }
+  );
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("content-type"), "application/x-droidime-h264");
+  assert.equal(response.headers.get("cache-control"), "no-store");
+  assert.equal(await response.text(), packet, "the packets leave as they arrived");
+  // The path is carried through, and the accept names the stream the device
+  // actually serves: a phone asked for pictures would answer multipart.
+  assert.deepEqual(asked, [["https://neo-3t.aixodia.dpdns.org/neo-3t/stream.h264", "application/x-droidime-h264"]]);
+  assert.equal(calls[0].url.href, "https://neo-3t.aixodia.dpdns.org/neo-3t/stream.h264");
+});
+
 test("a stream is a read, and a device that is not streaming says so", async () => {
   const db = data({ deviceList: devices });
   const posted = await run(
