@@ -59,10 +59,12 @@ const ALIAS_MAX = 40;
 /// not a death, two in a row is.
 const LEASE_SECONDS = 60;
 
-/// The keys a machine writes about itself on first start. Deleting them makes
-/// the next start provision a fresh tunnel, which is how a rebuilt machine gets
-/// its address back.
-const MACHINE_KEYS = ["tunnel_token", "tunnel_url", "daemon/url"];
+/// The keys a machine writes about itself. Deleting them makes the next start
+/// provision a fresh tunnel, which is how a rebuilt machine gets its address
+/// back. `daemon/version` is listed although current engines no longer write it:
+/// older installs did, and a delete has to remove every key the name owns, not
+/// only the ones the newest build happens to use.
+const MACHINE_KEYS = ["tunnel_token", "tunnel_url", "daemon/url", "daemon/version"];
 
 /// How long this isolate may reuse the rows it forwards to. Engines are added
 /// and renamed by hand, so a few seconds of staleness costs nothing.

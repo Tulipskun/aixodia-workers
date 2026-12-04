@@ -556,7 +556,7 @@ test("an engine that has been gone a day is deleted with its address", async () 
     deleted: "work-1",
     name: "Work",
     url_removed: true,
-    steps: { dns: "removed 1", tunnel: "removed 1", keys: "removed 3" }
+    steps: { dns: "removed 1", tunnel: "removed 1", keys: "removed 4" }
   });
   // Nothing was forwarded: a delete is a registry write and an address teardown.
   assert.deepEqual(
@@ -575,7 +575,8 @@ test("an engine that has been gone a day is deleted with its address", async () 
   assert.deepEqual(kv.deleted, [
     "instances/work-1/tunnel_token",
     "instances/work-1/tunnel_url",
-    "instances/work-1/daemon/url"
+    "instances/work-1/daemon/url",
+    "instances/work-1/daemon/version"
   ]);
 });
 
@@ -590,8 +591,8 @@ test("an engine that went quiet ten minutes ago is deleted now, with its address
   const body = await response.json();
   assert.equal(body.deleted, "work-1");
   assert.equal(body.url_removed, true);
-  assert.deepEqual(body.steps, { dns: "removed 1", tunnel: "removed 1", keys: "removed 3" });
-  assert.equal(kv.deleted.length, 3);
+  assert.deepEqual(body.steps, { dns: "removed 1", tunnel: "removed 1", keys: "removed 4" });
+  assert.equal(kv.deleted.length, 4);
 });
 
 test("an engine that starts beating again between the read and the delete is refused", async () => {
@@ -612,7 +613,7 @@ test("a machine that stopped beating long ago but is still up is deleted whole",
   const { response } = await run(rowHandle(), { db, answer: cf.answer });
   assert.equal(response.status, 200);
   const body = await response.json();
-  assert.deepEqual(body.steps, { dns: "none", tunnel: "none", keys: "removed 3" });
+  assert.deepEqual(body.steps, { dns: "none", tunnel: "none", keys: "removed 4" });
   assert.equal(body.url_removed, true, "nothing left standing is a clean delete");
 });
 
