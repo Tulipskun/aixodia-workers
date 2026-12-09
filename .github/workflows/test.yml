@@ -9,8 +9,8 @@ jobs:
   test:
     runs-on: ubuntu-latest
     strategy:
-      matrix:
-        worker: [auth, engine-gateway, mcp-gateway]
+    matrix:
+      worker: [auth, engine-gateway, mcp-gateway, signaling]
     defaults:
       run:
         working-directory: ${{ matrix.worker }}
