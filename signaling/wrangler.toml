@@ -1,0 +1,13 @@
+name = "aixodia-signaling"
+main = "src/index.js"
+compatibility_date = "2026-11-07"
+
+# The mailbox: only SDP/ICE messages pass through here. Application data travels
+# directly between peers over WebRTC DataChannels.
+[[d1_databases]]
+binding = "DB"
+database_name = "aixodia"
+database_id = "e8e746ea-691e-43bf-9fe2-c4e4016f29a1"
+
+[vars]
+CONSOLE_ORIGINS = "https://aixodia.dpdns.org,http://localhost:5173"
