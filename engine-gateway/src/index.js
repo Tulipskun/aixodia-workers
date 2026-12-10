@@ -4,8 +4,6 @@
 //! other side of it is a set of engines, each reachable at `/<name>/…`, and only
 //! this Worker knows which of them exist:
 //!
-//! * `GET /api/engines` — the registry, read from D1, with each engine's lease
-//!   and version.
 //! * `DELETE /api/engines/<id>` — forget an engine that is not running any more.
 //! * `PATCH /api/engines/<id>` — set the name a person sees, without touching
 //!   the id everything else addresses the machine by.
@@ -151,26 +149,6 @@ async function bearerVerdict(env, token) {
     return "no";
   }
   return "yes";
-}
-
-/// The engines with their lease read out, newest registration last.
-async function engines(env) {
-  const { results } = await env.DB.prepare(
-    "SELECT id, name, alias, url, origin_host, subtitle, tag, version, " +
-      `(heartbeat_at > 0 AND unixepoch() - heartbeat_at <= ${LEASE_SECONDS}) AS online ` +
-      "FROM engines ORDER BY created_at, id"
-  ).all();
-  return (Array.isArray(results) ? results : []).map((row) => ({
-    id: row.id,
-    name: row.name,
-    alias: row.alias || "",
-    url: row.url,
-    origin_host: row.origin_host,
-    subtitle: row.subtitle,
-    tag: row.tag,
-    online: row.online === 1 || row.online === true,
-    version: row.online === 1 || row.online === true ? row.version || "" : ""
-  }));
 }
 
 /// The devices the Droidime section draws, in the order they were added.
@@ -483,6 +461,28 @@ async function renameEngine(request, env, id) {
   return json(200, { ok: true, id, alias, name: row.name });
 }
 
+/// The engine rows a forward needs, with each lease read out. This is the
+/// routing table only: there is no list endpoint anymore, because clients
+/// discover engines from the rendezvous announcement instead.
+async function routingRows(env) {
+  const { results } = await env.DB.prepare(
+    "SELECT id, name, alias, url, origin_host, subtitle, tag, version, " +
+      `(heartbeat_at > 0 AND unixepoch() - heartbeat_at <= ${LEASE_SECONDS}) AS online ` +
+      "FROM engines ORDER BY created_at, id"
+  ).all();
+  return (Array.isArray(results) ? results : []).map((row) => ({
+    id: row.id,
+    name: row.name,
+    alias: row.alias || "",
+    url: row.url,
+    origin_host: row.origin_host,
+    subtitle: row.subtitle,
+    tag: row.tag,
+    online: row.online === 1 || row.online === true,
+    version: row.online === 1 || row.online === true ? row.version || "" : ""
+  }));
+}
+
 const routeCaches = new WeakMap();
 
 /// The rows a forward needs. Kept for a few seconds in this isolate so a chat
@@ -490,7 +490,7 @@ const routeCaches = new WeakMap();
 async function routing(env) {
   const cache = routeCaches.get(env.DB);
   if (cache && Date.now() - cache.at < ROUTE_CACHE_MS) return cache.rows;
-  const rows = await engines(env);
+  const rows = await routingRows(env);
   routeCaches.set(env.DB, { at: Date.now(), rows });
   return rows;
 }
@@ -537,26 +537,11 @@ async function forward(request, row, env) {
 
 export default {
   async fetch(request, env) {
-    if (!env.DB) return error(503, "The engine registry is not configured");
+    if (!env.DB) return error(503, "The gateway is not configured");
 
     const url = new URL(request.url);
     const segments = url.pathname.split("/").filter(Boolean);
     const first = segments[0] || "";
-
-    const isRegistry =
-      (segments.length === 1 && first === "engines") ||
-      (segments.length === 2 && first === "api" && segments[1] === "engines");
-
-    if (isRegistry) {
-      if (request.method !== "GET" && request.method !== "HEAD") {
-        return error(405, "The registry is read-only");
-      }
-      try {
-        return json(200, { engines: await engines(env) });
-      } catch {
-        return error(503, "The engine registry is unavailable");
-      }
-    }
 
     // A preflight is about this hostname, not about an engine: answer it here
     // so the real request can be forwarded on its own terms. It is asked before

@@ -253,51 +253,8 @@ async function run(request, { db = registry(rows), answer, config } = {}) {
   }
 }
 
-test("the registry is the lease, with no probe on the way to the answer", async () => {
-  const { response, calls } = await run(registryRequest());
-  assert.equal(response.status, 200);
-  assert.equal(calls.length, 0, "nothing was asked of any engine");
-  const body = await response.json();
-  assert.deepEqual(
-    body.engines.map((e) => [e.id, e.online, e.version]),
-    [
-      ["m-8a7d1192", true, "v1.177"],
-      // An engine that stopped beating is offline, and its version is not
-      // claimed for an answer it did not give.
-      ["work-1", false, ""]
-    ]
-  );
-});
-
-test("a lease one minute old still counts, older does not", async () => {
-  const db = registry([
-    { ...rows[0], heartbeat_at: now() - 55 },
-    { ...rows[1], heartbeat_at: now() - 61 }
-  ]);
-  const body = await (await run(registryRequest(), { db })).response.json();
-  assert.deepEqual(body.engines.map((e) => e.online), [true, false]);
-});
-
-test("a row that never beat is offline, not online by default", async () => {
-  const db = registry([{ ...rows[0], heartbeat_at: 0 }]);
-  const body = await (await run(registryRequest(), { db })).response.json();
-  assert.equal(body.engines[0].online, false);
-});
-
-test("the registry is read-only", async () => {
-  const { response } = await run(
-    new Request("https://engine.aixodia.dpdns.org/api/engines", { method: "POST", body: "{}" })
-  );
-  assert.equal(response.status, 405);
-});
-
-test("fails closed when the registry is not configured", async () => {
+test("fails closed when the gateway database is not configured", async () => {
   const response = await worker.fetch(registryRequest(), {});
-  assert.equal(response.status, 503);
-});
-
-test("an unreachable registry is reported, not guessed", async () => {
-  const { response } = await run(registryRequest(), { db: registry(rows, { fail: true }) });
   assert.equal(response.status, 503);
 });
 
@@ -348,13 +305,6 @@ test("the rows are read once for a burst of forwarded requests", async () => {
     await run(new Request("https://engine.aixodia.dpdns.org/work-1/healthz"), { db });
   }
   assert.equal(db.queries.length, 1);
-});
-
-test("the registry itself is never served from the forward cache", async () => {
-  const db = registry(rows);
-  await run(registryRequest(), { db });
-  await run(registryRequest(), { db });
-  assert.equal(db.queries.length, 2, "each registry answer reads the lease again");
 });
 
 test("an engine without an origin cannot be forwarded to", async () => {
@@ -442,13 +392,6 @@ test("no bearer means no token check — probes and tickets still pass", async (
     0,
     "no token query was made"
   );
-});
-
-test("the registry is public even if a bad bearer is attached", async () => {
-  const { response } = await run(authed("/api/engines", MASTER), {
-    db: data({ tokens: [] })
-  });
-  assert.equal(response.status, 200, "the registry branch precedes the token check");
 });
 
 test("a broken token store fails closed, not open", async () => {
@@ -678,14 +621,6 @@ test("an alias is stored beside the id, never instead of it", async () => {
   assert.deepEqual(await response.json(), { ok: true, id: "work-1", alias: "Work bench", name: "Work" });
 });
 
-test("the registry carries the alias so a client can draw the name a person chose", async () => {
-  const db = data({ tokens: await activeTokens(), source: [{ ...rows[1], alias: "Work bench" }] });
-  await run(renameHandle({ alias: "Work bench" }), { db });
-  const body = await (await run(registryRequest(), { db })).response.json();
-  assert.equal(body.engines[0].id, "work-1", "the address is still the machine's own");
-  assert.equal(body.engines[0].alias, "Work bench");
-});
-
 test("an empty alias clears the name, and the id is shown again", async () => {
   const db = data({ tokens: await activeTokens(), source: [{ ...rows[1], alias: "Work bench" }] });
   const { response } = await run(renameHandle({ alias: "  " }), { db });
@@ -775,10 +710,6 @@ test("the devices are a list of their own, not engines with a tag", async () => 
       ["droidime-i2405", "", true, 62]
     ]
   );
-
-  const engines = await run(registryRequest(), { db });
-  const listed = (await engines.response.json()).engines.map((e) => e.id);
-  assert.ok(!listed.includes("droidime-neo-3t"), "a device is not in the engine list");
 });
 
 test("a device's health is the MCP handshake it can answer, through this hostname", async () => {

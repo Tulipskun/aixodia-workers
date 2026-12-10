@@ -1,38 +1,23 @@
 # AIxodia engine gateway
 
-Answers one question no single engine can answer: which engines are there.
+The front door of `engine.aixodia.dpdns.org`: one public address for every
+engine, forwarded by name to each engine's own tunnel origin.
 
-```
-https://engine.aixodia.dpdns.org/api/engines   →   {"engines": [...]}
-```
-
-The list carries a live `online` flag and the version behind it, because "which
-engine can I use" is the question a client actually has: each row's own
-`/healthz` is probed (2 s timeout, in parallel, with the service token) and a row
-that does not answer is reported as offline rather than hidden.
-
-```
-https://engine.aixodia.dpdns.org/api/engines
-  →  {"engines":[{"id":"m-8a7d1192","name":"Primary Engine",
-                  "url":"https://engine.aixodia.dpdns.org/m-8a7d1192",
-                  "origin_host":"m-8a7d1192.aixodia.dpdns.org",
-                  "online":true,"version":"v1.177"}]}
-```
+Which engines exist is no longer answered here. Each engine publishes its
+address in its account's `aixodia-pair` repository (the `AIXODIA_RENDEZVOUS`
+variable, a list with one entry per engine), and clients read it from there.
+This Worker keeps only what routing needs: the D1 `engines` rows that say
+where each name lives, plus the two writes a person makes about a machine
+(rename and forget) below.
 
 ## Liveness is a lease the engine keeps
 
-`online` is not a probe result. Each engine writes `heartbeat_at` in the
-`engines` table every twenty seconds, and the gateway answers with
-`heartbeat_at > 0 AND unixepoch() - heartbeat_at <= 60` — the TTL-lease shape
-Consul checks and Kubernetes node leases use.
-
-Probing on the way to an answer cost the caller the whole round trip through
-Access and the tunnel, needed a cron to stay fresh when nobody asked, and
-measured the gateway's reach rather than the engine's life. None of that is here:
-the registry is one D1 read, and `version` rides on the same beat.
-
-The engine's own socket is what decides whether the engine a phone is on can be
-reached right now — the lease only says the process is running.
+Rows still carry `heartbeat_at`, written by the engine itself every twenty
+seconds, and a row is read as live while that stamp is within a minute — the
+TTL-lease shape Consul checks and Kubernetes node leases use. The lease now
+only gates the writes below (a beating engine may not be forgotten); whether
+an engine can be reached right now is decided by the client's own socket,
+never by this table.
 
 ## This Worker is the whole hostname
 
@@ -41,7 +26,6 @@ else. What this Worker does with a request:
 
 | request | what happens |
 |---|---|
-| `GET /api/engines` | the registry above, from D1 |
 | `PATCH /api/engines/<id>` | sets `alias`, the name a person sees — the id never moves |
 | `DELETE /api/engines/<id>` | forgets an engine whose lease has lapsed |
 | `/<id>/…` where `<id>` is an engine | forwarded to that engine's `origin_host`, **path unchanged** |
@@ -56,7 +40,7 @@ Any request carrying `Authorization: Bearer …` is first checked against the
 `auth_tokens` table in the shared D1 — the same table the auth Worker issues
 from. An unknown, revoked or expired token gets 401 here and is never forwarded;
 an unavailable token store fails closed (503). Requests with no bearer — health
-probes, the registry, WebSocket tickets — are unaffected.
+probes and WebSocket tickets — are unaffected.
 
 This is the only public entrance to every engine, so it is the reliable place to
 refuse a credential the Worker did not issue, including the engine's own master
@@ -111,7 +95,7 @@ app draws. The id is not touched, and that is the whole point: `id` is the path
 segment every client, socket ticket and revocation already addresses, and the
 engine writes it from its machine id on every start. `alias` is the one column
 the engine never writes, so a heartbeat cannot overwrite it. An empty alias clears
-the name and the registry's `name` (the id) is drawn again. A name is trimmed,
+the name and the machine's own name (the id) is drawn again. A name is trimmed,
 stripped of control characters and cut at 40 characters.
 
 **`DELETE /api/engines/<id>`** removes the row of an engine whose lease has
@@ -145,19 +129,21 @@ CREATE TABLE engines (
 
 `schema.sql` in the repository root creates it and is idempotent.
 
-* `GET /api/engines` answers the registry — id, name, alias, url, subtitle, tag,
-  never the tunnel hostname — so the console's engine switcher has one source of
-  truth. `alias` is what a person named the machine; empty means nobody has.
+* There is no list endpoint anymore: clients discover engines from the
+  GitHub rendezvous announcement. This table remains only as the routing
+  table — which origin hostname answers for each name — plus the `alias`
+  column below. `alias` is what a person named the machine; empty means
+  nobody has.
 * The sign-in Worker reads the same `url` column when it pushes a revocation to
   every engine, so a new engine is one row for every consumer.
-* Nothing else is read here. The engine writes its own row and this Worker lists
-  it; `alias` is the one column the Worker writes and the engine leaves alone.
+* Nothing else is read here. The engine writes its own row for routing;
+  `alias` is the one column the Worker writes and the engine leaves alone.
 
-## Why a registry instead of Workers KV
+## Why a table instead of Workers KV
 
-The console used to read a KV key `engines` that nothing ever wrote, so it saw one
-engine, and revocation had no target. The table is written by the engines that
-exist, which makes it the only place that can be wrong.
+Routing needs the same answer on every request, and a row per engine in D1
+is the one place that answer can be written, renamed and forgotten as a
+single statement.
 
 ## Cloudflare resources
 
